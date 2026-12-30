@@ -1,0 +1,72 @@
+# 仅用于独立本地环境。接入已有部署时直接配置服务地址，无需启动这些容器。
+name: dev-support-agent
+services:
+  # 宿主机端口与原部署分开，应用账号和库名与后端共用环境变量。
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: ${MYSQL_DB:-devsupport}
+      MYSQL_USER: ${MYSQL_USER:-devsupport}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD for the local database}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-13307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    # 使用应用账号执行查询，确保初始化完成且业务库已经可用。
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1"']
+      interval: 4s
+      timeout: 4s
+      retries: 30
+
+  # 历史消息、路由和语义缓存共用此实例，仅向本机开放端口。
+  redis:
+    image: redis:7.2
+    ports:
+      - "127.0.0.1:16380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 10
+
+  # 单机模式使用内嵌 etcd 和本地存储，元数据与向量数据挂载到同一持久卷。
+  milvus:
+    image: milvusdb/milvus:v2.4.13
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      LOCALSTORAGE_PATH: /var/lib/milvus/data
+    configs:
+      - source: embedded_etcd
+        target: /milvus/configs/embedEtcd.yaml
+    volumes:
+      - milvus_data:/var/lib/milvus
+    ports:
+      - "127.0.0.1:19532:19530"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+configs:
+  # 此配置由 Compose 挂载进 Milvus 容器，按修订版本数清理旧记录。
+  embedded_etcd:
+    content: |
+      listen-client-urls: http://0.0.0.0:2379
+      advertise-client-urls: http://127.0.0.1:2379
+      quota-backend-bytes: 4294967296
+      auto-compaction-mode: revision
+      auto-compaction-retention: '1000'
+volumes:
+  mysql_data:
+  redis_data:
+  milvus_data:
